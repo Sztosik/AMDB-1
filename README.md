@@ -5,5 +5,5 @@
 </h2>
 
 <p align="center">
-  <img src="./animation.gif" alt="Animated image" width="600" />
+  <img src="./important.gif" alt="Animated image" width="600" />
 </p>
