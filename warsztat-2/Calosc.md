@@ -1,0 +1,109 @@
+Autorzy: Przemysław Cwalina, Przemysław Bogdański, Jędrzej Stasik, Krzysztof Andrzejewski, Tomasz Paś
+
+# Część 1 – Analiza domeny i wzorce dostępu
+
+## 1. Encje (model konceptualny – skrót)
+Użytkownik 1–N KartaPłatnicza · Użytkownik 1–N Wypożyczenie · Pojazd 1–N Wypożyczenie · Wypożyczenie 1–1 Płatność · KartaPłatnicza 1–N Płatność · Cennik 1–N Pojazd (po typie).
+
+## 2. Wzorce dostępu
+| ID | Zapytanie | Aktor | Cel biznesowy | Dane wejściowe | Dane wyjściowe | Częstość / latencja |
+|---|---|---|---|---|---|---|
+| Q1 | Odczyt | Użytkownik | Logowanie | email | userID, hasło/dane | Średnia / <100ms |
+| Q2 | Zapis | Użytkownik | Rejestracja (unikalny email) | imię, nazwisko, email, tel. | userID, data rej. | Niska / <500ms |
+| Q3 | Zapis | Użytkownik | Dodanie karty | userID, nr, ważność, CVC | cardID | Niska / <500ms |
+| Q4 | Odczyt | Użytkownik | Mapa dostępnych pojazdów w pobliżu | GPS, promień | lista: vehicleID, typ, bateria, GPS | **Bardzo wysoka / <50ms** |
+| Q5 | Odczyt | Użytkownik | Skan QR – dane pojazdu | vehicleID | typ, bateria, status | Wysoka / <50ms |
+| Q6 | Zapis | Użytkownik | Start wypożyczenia + status „wypożyczony” | userID, vehicleID | rentalID, start | Wysoka / <100ms (transakcja) |
+| Q7 | Zapis | Pojazd | Aktualizacja GPS i baterii | vehicleID, GPS, bateria | – | **Bardzo wysoka (co kilka s) / <20ms** |
+| Q8 | Zapis | Użytkownik | Koniec wypożyczenia + status „dostępny” | rentalID, GPS | czas końca | Wysoka / <100ms |
+| Q9 | Zapis | System | Naliczenie płatności | rentalID, cardID, cennik | paymentID, kwota, status | Wysoka / <1s (ACID) |
+| Q10 | Odczyt | Użytkownik | Historia przejazdów (sort. po dacie) | userID | lista: data, pojazd, czas, kwota | Średnia / <200ms |
+| Q11 | Odczyt | Serwis | Pojazdy z niską baterią / w serwisie | próg baterii, status | lista pojazdów + GPS | Niska / <1s |
+
+**Hot Paths:** Q4–Q8 (cykl wypożyczenia i stan pojazdów).
+
+## 3. Dobór modeli
+- **SQL**: Q1-Q3, Q9-Q11 – unikalność email, ACID.
+- **Klucz-wartość**: Q4–Q6, Q8.
+- **InfluxDB (NoSQL, szeregi czasowe)**: dodatkowo cały status pojazdu (GPS, bateria, status) zapisywany jako historia w czasie (Q7).
+
+# Część 2 – Model relacyjny, NoSQL, hybryda
+
+## 1. Model relacyjny (SQL)
+Z ERD: encja → tabela, 1:N → FK po stronie N, encja słaba → PK złożony z FK, atrybut złożony (GPS) → lat/lon.
+
+```mermaid
+erDiagram
+    UZYTKOWNIK ||--o{ KARTA_PLATNICZA : posiada
+    UZYTKOWNIK ||--o{ WYPOZYCZENIE : dokonuje
+    TYP_POJAZDU ||--o{ POJAZD : klasyfikuje
+    POJAZD ||--o{ WYPOZYCZENIE : "jest wypozyczany"
+    WYPOZYCZENIE ||--o{ PLATNOSC : "rozliczane przez"
+    KARTA_PLATNICZA ||--o{ PLATNOSC : obciazana
+
+    UZYTKOWNIK {
+        bigint id_uzytkownika PK
+        varchar imie
+        varchar nazwisko
+        varchar email UK
+        varchar telefon
+        timestamp data_rejestracji
+    }
+    KARTA_PLATNICZA {
+        varchar numer_karty PK
+        bigint id_uzytkownika FK
+        date data_waznosci
+        varchar kod_cvc
+    }
+    TYP_POJAZDU {
+        varchar nazwa PK
+        decimal stawka_za_minute
+    }
+    POJAZD {
+        varchar nr_identyfikacyjny PK
+        varchar nazwa_typu FK
+        smallint poziom_baterii
+        varchar status
+        decimal ost_lat
+        decimal ost_lon
+    }
+    WYPOZYCZENIE {
+        varchar nr_pojazdu PK,FK
+        timestamp data_rozpoczecia PK
+        bigint id_uzytkownika FK
+        timestamp data_zakonczenia
+        decimal konc_lat
+        decimal konc_lon
+    }
+    PLATNOSC {
+        varchar nr_pojazdu PK,FK
+        timestamp data_rozpoczecia PK,FK
+        timestamp data_transakcji PK
+        varchar numer_karty FK
+        decimal kwota
+        varchar status
+    }
+```
+
+Obsługuje: Q1–Q3, Q9–Q11.
+
+## 2. Klucz-wartość (Q4–Q6, Q8)
+| Klucz | Wartość | Zapytanie |
+|---|---|---|
+| `pojazd:{nr}` | {typ, bateria, status, lat, lon} | Q5, Q6, Q8 |
+| `obszar:{geohash}` | zbiór nr dostępnych pojazdów | Q4 |
+| `wypozyczenie:{nr_pojazdu}` | {id_uzytkownika, start} – aktywny przejazd | Q6, Q8 |
+
+Po Q8 zakończony przejazd zapisywany jest do WYPOZYCZENIE w SQL (Q9, Q10), a klucz usuwany.
+
+## 3. InfluxDB – szeregi czasowe (Q7)
+Measurement `pojazd_status`: tagi `nr_pojazdu`, `typ`; pola `lat`, `lon`, `bateria`, `status`; znacznik czasu.
+
+## 4. Dlaczego tak
+| Dane | Model | Powód |
+|---|---|---|
+| Użytkownicy, karty, cennik, płatności, historia | SQL | unikalność email, FK, transakcje ACID przy płatności |
+| Stan pojazdu, aktywny przejazd | Klucz-wartość | dostęp po kluczu, latencja <50ms, bardzo dużo odczytów |
+| Strumień GPS/bateria | InfluxDB | zapis co kilka s, dane uporządkowane czasem |
+
+Grafowy, dokumentowy i szerokich kolumn – brak uzasadnienia: relacje są proste (1:N), struktura danych stała.
