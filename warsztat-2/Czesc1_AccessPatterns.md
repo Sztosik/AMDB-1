@@ -21,6 +21,6 @@ Użytkownik 1–N KartaPłatnicza · Użytkownik 1–N Wypożyczenie · Pojazd 1
 **Hot Paths:** Q4–Q8 (cykl wypożyczenia i stan pojazdów).
 
 ## 3. Dobór modeli
-- **SQL**: wszystkie dane i zapytania (Q1–Q11) – unikalność email, ACID.
-- **Klucz-wartość**: dodatkowo cache dla Hot Paths Q4–Q8.
+- **SQL**: Q1-Q3, Q9-Q11 – unikalność email, ACID.
+- **Klucz-wartość**: Q4–Q6, Q8.
 - **InfluxDB (NoSQL, szeregi czasowe)**: dodatkowo cały status pojazdu (GPS, bateria, status) zapisywany jako historia w czasie (Q7).
