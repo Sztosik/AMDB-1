@@ -1,3 +1,5 @@
+# Architektury i modele danych biznesowych - Warsztat 2
+
 Autorzy: Przemysław Cwalina, Przemysław Bogdański, Jędrzej Stasik, Krzysztof Andrzejewski, Tomasz Paś
 
 # Część 1 – Analiza domeny i wzorce dostępu
