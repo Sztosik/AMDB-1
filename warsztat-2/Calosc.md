@@ -70,18 +70,19 @@ erDiagram
         decimal ost_lon
     }
     WYPOZYCZENIE {
-        varchar nr_pojazdu PK,FK
-        timestamp data_rozpoczecia PK
+        bigint id_wypozyczenia PK
+        varchar nr_pojazdu FK
         bigint id_uzytkownika FK
+        timestamp data_rozpoczecia
         timestamp data_zakonczenia
         decimal konc_lat
         decimal konc_lon
     }
     PLATNOSC {
-        varchar nr_pojazdu PK,FK
-        timestamp data_rozpoczecia PK,FK
-        timestamp data_transakcji PK
+        bigint id_platnosci PK
+        bigint id_wypozyczenia FK
         varchar numer_karty FK
+        timestamp data_transakcji
         decimal kwota
         varchar status
     }
@@ -94,12 +95,12 @@ Obsługuje: Q1–Q3, Q9–Q11.
 |---|---|---|
 | `pojazd:{nr}` | {typ, bateria, status, lat, lon} | Q5, Q6, Q8 |
 | `obszar:{geohash}` | zbiór nr dostępnych pojazdów | Q4 |
-| `wypozyczenie:{nr_pojazdu}` | {id_uzytkownika, start} – aktywny przejazd | Q6, Q8 |
+| `wypozyczenie:{rentalID}` | {id_uzytkownika, nr_pojazdu, start, cardID} – aktywny przejazd | Q6, Q8 |
 
 Po Q8 zakończony przejazd zapisywany jest do WYPOZYCZENIE w SQL (Q9, Q10), a klucz usuwany.
 
 ## 3. InfluxDB – szeregi czasowe (Q7)
-Measurement `pojazd_status`: tagi `nr_pojazdu`, `typ`; pola `lat`, `lon`, `bateria`, `status`; znacznik czasu.
+Measurement `pojazd_status`: tagi `nr_pojazdu`, `typ`; pola `lat`, `lon`, `bateria`, `status`; znacznik czasu. Surowe punkty trzymane 30–90 dni, agregaty dłużej.
 
 ## 4. Dlaczego tak
 | Dane | Model | Powód |
@@ -108,4 +109,12 @@ Measurement `pojazd_status`: tagi `nr_pojazdu`, `typ`; pola `lat`, `lon`, `bater
 | Stan pojazdu, aktywny przejazd | Klucz-wartość | dostęp po kluczu, latencja <50ms, bardzo dużo odczytów |
 | Strumień GPS/bateria | InfluxDB | zapis co kilka s, dane uporządkowane czasem |
 
-Grafowy, dokumentowy i szerokich kolumn – brak uzasadnienia: relacje są proste (1:N), struktura danych stała.
+**SQL jako system-of-record.** Dane finansowe i osobowe wymagają silnych gwarancji: unikalny email, spójne FK, transakcyjne naliczenie płatności i możliwość audytu. Tabele `UZYTKOWNIK`, `KARTA_PLATNICZA`, `WYPOZYCZENIE` i `PLATNOSC` są znormalizowane, a historia przejazdów (Q10) korzysta z indeksu po użytkowniku i dacie. SQL nie obsługuje jednak dobrze hot path - Q4 wymagałoby kosztownych zapytań przestrzennych, a Q7 generowałoby ogromny wolumen zapisów.
+
+**Klucz-wartość dla hot path.** Q4–Q6 i Q8 to najczęstsze operacje, wykonywane po znanym kluczu: `pojazd:{nr}`, `obszar:{geohash}`, `wypozyczenie:{rentalID}`. Redis daje dostęp w czasie stałym, proste aktualizacje statusu i naturalne skalowanie poziome. Cena: stan jest zdenormalizowany i ostatecznie spójny, więc po restarcie lub awarii trzeba go odtworzyć z SQL/InfluxDB. Dlatego Redis jest materializacją widoku, a nie źródłem prawdy.
+
+**InfluxDB dla telemetrii.** Q7 zapisuje pomiary co kilka sekund i nigdy ich nie nadpisuje. Model szeregów czasowych daje naturalną historię, retencję i agregacje, których SQL nie zapewnia bez partycjonowania i własnych jobów. InfluxDB nie uczestniczy w transakcji płatności, więc jego opóźnienie nie blokuje rozliczeń.
+
+**Dlaczego nie inne modele.** Dokumentowy (MongoDB) kusiłby zagnieżdżeniem wypożyczenia z płatnościami, ale duplikowałby dane użytkownika i pojazdu oraz utrudniał raportowanie finansowe. Grafowy (Neo4j) sprawdziłby się przy rekomendacjach i wykrywaniu nadużyć, ale relacje w MobiGo są proste (1:N), więc traversal nie wnosi wartości. Szerokie kolumny (Cassandra) byłyby alternatywą dla InfluxDB przy większej skali telemetrii, lecz tracimy funkcje time-series.
+
+**Hybryda i jej koszt.** Połączenie SQL + Redis + InfluxDB daje niską latencję, skalę i historię, ale wprowadza wiele źródeł prawdy. Trzeba jawnie rozstrzygnąć, które dane są autorytatywne, a które odtwarzalne, oraz obsłużyć spójność przez outbox, idempotencję płatności i cykliczną uzgadnianie stanu. To dodatkowa złożoność operacyjna - trzy systemy, trzy backupy, trzy strategie monitoringu. Mimo tego zysk przewyższa koszt, bo hot path i telemetria mają zupełnie inne wymagania niż rozliczenia.
